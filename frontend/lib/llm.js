@@ -1,22 +1,35 @@
 const EMERGENT_LLM_KEY = process.env.EMERGENT_LLM_KEY;
 const BASE_URL = 'https://integrations.emergentagent.com/llm';
 
-export async function callLLM({ systemPrompt, userPrompt, model = 'gpt-4o-mini', temperature = 0.7, max_tokens = 1200, messages = null }) {
+export async function callLLM({ systemPrompt, userPrompt, model = 'gpt-4o-mini', temperature = 0.7, max_tokens = 800, messages = null }) {
   const msgs = messages || [
     { role: 'system', content: systemPrompt },
     { role: 'user', content: userPrompt },
   ];
-  const res = await fetch(`${BASE_URL}/chat/completions`, {
-    method: 'POST',
-    headers: { 'Authorization': `Bearer ${EMERGENT_LLM_KEY}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model, messages: msgs, temperature, max_tokens }),
-  });
-  if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    throw new Error(`LLM call failed ${res.status}: ${text}`);
+  async function doCall(mt) {
+    const res = await fetch(`${BASE_URL}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${EMERGENT_LLM_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model, messages: msgs, temperature, max_tokens: mt }),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      const err = new Error(`LLM call failed ${res.status}: ${text}`);
+      err.status = res.status; err.body = text;
+      throw err;
+    }
+    const json = await res.json();
+    return json.choices?.[0]?.message?.content || '';
   }
-  const json = await res.json();
-  return json.choices?.[0]?.message?.content || '';
+  try {
+    return await doCall(max_tokens);
+  } catch (e) {
+    // Retry with smaller tokens if budget exceeded
+    if ((e.body || '').toLowerCase().includes('budget') && max_tokens > 400) {
+      try { return await doCall(400); } catch (e2) { throw e2; }
+    }
+    throw e;
+  }
 }
 
 const SYS_BASE = 'Você é um astrólogo e numerólogo brasileiro experiente. Escreve em português do Brasil com tom acolhedor, sofisticado, sem fatalismos. Use Markdown com ## para seções.';
@@ -35,7 +48,7 @@ Produza com estas seções:
 ## Amor e Valores (Vênus)
 ## Ação e Desejo (Marte)
 ## Síntese e Crescimento`;
-  return callLLM({ systemPrompt: SYS_BASE, userPrompt: user, max_tokens: 1300 });
+  return callLLM({ systemPrompt: SYS_BASE, userPrompt: user, max_tokens: 700 });
 }
 
 export async function interpretNumerology(numbers, userName) {
@@ -49,7 +62,7 @@ Seções:
 ## Personalidade ${numbers.personality}
 ## Dia ${numbers.birthDay}
 ## Desafios e Recomendações`;
-  return callLLM({ systemPrompt: SYS_BASE, userPrompt: user, max_tokens: 1300 });
+  return callLLM({ systemPrompt: SYS_BASE, userPrompt: user, max_tokens: 700 });
 }
 
 export async function interpretSynastry(chart1, chart2, name1, name2) {
@@ -67,7 +80,7 @@ Seções:
 ## Desafios e Tensões
 ## Potencial de Longo Prazo
 ## Conselhos`;
-  return callLLM({ systemPrompt: SYS_BASE, userPrompt: user, max_tokens: 1300 });
+  return callLLM({ systemPrompt: SYS_BASE, userPrompt: user, max_tokens: 700 });
 }
 
 export async function dailyHoroscope(signName, date = new Date()) {
@@ -91,7 +104,7 @@ Seções:
 ## Oportunidades
 ## Cuidados
 ## Conselho Geral`;
-  return callLLM({ systemPrompt: SYS_BASE, userPrompt: user, max_tokens: 900 });
+  return callLLM({ systemPrompt: SYS_BASE, userPrompt: user, max_tokens: 700 });
 }
 
 export async function interpretMoonPhase(moonData) {
@@ -124,7 +137,7 @@ Seções:
 ## Presente
 ## Futuro
 ## Síntese e Conselho`;
-  return callLLM({ systemPrompt: SYS_BASE, userPrompt: user, max_tokens: 1000 });
+  return callLLM({ systemPrompt: SYS_BASE, userPrompt: user, max_tokens: 700 });
 }
 
 export async function astroAiChat(messages, chartContext) {
@@ -143,7 +156,7 @@ Seções:
 ## Pontos Fortes
 ## Sombras a Trabalhar
 ## Compatibilidades`;
-  return callLLM({ systemPrompt: SYS_BASE, userPrompt: user, max_tokens: 1100 });
+  return callLLM({ systemPrompt: SYS_BASE, userPrompt: user, max_tokens: 700 });
 }
 
 export async function interpretTransitsBatch(enrichedTransits, userName) {
@@ -156,7 +169,7 @@ ${list}
 
 Responda APENAS este JSON (array com ${enrichedTransits.slice(0,10).length} objetos na mesma ordem):
 [{"title":"título curto e cativante (max 7 palavras)","body":"3-4 frases de interpretação prática"}]`;
-  const raw = await callLLM({ systemPrompt: sys, userPrompt: user, max_tokens: 1500, temperature: 0.75 });
+  const raw = await callLLM({ systemPrompt: sys, userPrompt: user, max_tokens: 700, temperature: 0.75 });
   try {
     const clean = raw.replace(/```json|```/g,'').trim();
     return JSON.parse(clean);
@@ -186,5 +199,5 @@ Seções:
 ## Nodo Norte ${northNodeSign} — Onde você cresce
 ## Como integrar
 ## Conselhos práticos`;
-  return callLLM({ systemPrompt: SYS_BASE, userPrompt: user, max_tokens: 1000 });
+  return callLLM({ systemPrompt: SYS_BASE, userPrompt: user, max_tokens: 700 });
 }

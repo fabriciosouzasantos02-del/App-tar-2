@@ -49,7 +49,7 @@ async function handle(request, { params }) {
       if (!u) return json({ error: 'Não autenticado' }, 401);
       const user = await db.collection('users').findOne({ id: u.id });
       if (!user) return json({ error: 'Não encontrado' }, 404);
-      return json({ user: { id: user.id, name: user.name, email: user.email, birthData: user.birthData, photo: user.photo } });
+      return json({ user: { id: user.id, name: user.name, email: user.email, birthData: user.birthData, photo: user.photo, mainChartId: user.mainChartId || null } });
     }
     if (route === 'auth/profile' && method === 'PUT') {
       const u = getUserFromRequest(request);
@@ -61,7 +61,7 @@ async function handle(request, { params }) {
       if (body.photo) upd.photo = body.photo;
       await db.collection('users').updateOne({ id: u.id }, { $set: upd });
       const user = await db.collection('users').findOne({ id: u.id });
-      return json({ user: { id: user.id, name: user.name, email: user.email, birthData: user.birthData, photo: user.photo } });
+      return json({ user: { id: user.id, name: user.name, email: user.email, birthData: user.birthData, photo: user.photo, mainChartId: user.mainChartId || null } });
     }
 
     // -------- NATAL CHART --------
@@ -71,7 +71,8 @@ async function handle(request, { params }) {
       const { name, year, month, day, hour, minute, latitude, longitude, city, replaceMain } = body;
       if (!name || !year || !month || !day) return json({ error: 'Dados incompletos' }, 400);
       const chart = calculateNatalChart({ year, month, day, hour: hour||12, minute: minute||0, latitude: latitude||0, longitude: longitude||0 });
-      const interpretation = await interpretNatalChart(chart, name);
+      let interpretation = '';
+      try { interpretation = await interpretNatalChart(chart, name); } catch (e) { interpretation = '_Interpretação será gerada em breve. (Limite temporário da IA excedido.)_'; }
       const report = { id: uuidv4(), userId: u?.id || null, type:'natal', title:`Mapa Astral de ${name}`, subject:{name,year,month,day,hour,minute,latitude,longitude,city}, chart, interpretation, createdAt: new Date() };
       await db.collection('reports').insertOne(report);
       if (u?.id) {
@@ -336,7 +337,8 @@ async function handle(request, { params }) {
       const count = await db.collection('extra_charts').countDocuments({ userId: u.id });
       if (count >= 2) return json({ error: 'Limite de 2 mapas extras atingido. Remova um para criar outro.' }, 400);
       const chart = calculateNatalChart({ year, month, day, hour: hour||12, minute: minute||0, latitude: latitude||0, longitude: longitude||0 });
-      const interpretation = await interpretNatalChart(chart, name);
+      let interpretation = '';
+      try { interpretation = await interpretNatalChart(chart, name); } catch (e) { interpretation = '_Interpretação será gerada em breve. (Limite temporário da IA excedido.)_'; }
       const extra = { id: uuidv4(), userId: u.id, name, photo: photo||null, subject:{name,year,month,day,hour,minute,latitude,longitude,city}, chart, interpretation, createdAt: new Date() };
       await db.collection('extra_charts').insertOne(extra);
       // also save as a "report" so /relatorio/[id] works
@@ -359,7 +361,9 @@ async function handle(request, { params }) {
       if (!description || description.trim().length < 10) return json({ error: 'Descreva o sonho com mais detalhes' }, 400);
       const sys = 'Você é um intérprete de sonhos experiente, profundo e acolhedor. Escreve em português do Brasil com sensibilidade, jamais fatalista, sempre construtivo. Use Markdown com seções ##.';
       const userPrompt = `Interprete este sonho de forma EXTREMAMENTE detalhada e rica, com simbolismos profundos e conselhos práticos:\n\n"${description}"\n\nEstruture a resposta EXATAMENTE com estas seções (use ##):\n## Resumo do Sonho\n## Significados Principais\n## Simbolismos\n## Aspectos Emocionais\n## Possíveis Reflexões Pessoais\n## Pontos Positivos Observados\n## Pontos de Atenção Observados\n## Conselhos Práticos\n## Mensagem Final`;
-      const interpretation = await callLLM({ systemPrompt: sys, userPrompt, max_tokens: 1800, temperature: 0.75 });
+      let interpretation;
+      try { interpretation = await callLLM({ systemPrompt: sys, userPrompt, max_tokens: 700, temperature: 0.75 }); }
+      catch (e) { interpretation = `## Resumo do Sonho\n${description}\n\n## Mensagem Final\nNossa IA está temporariamente sobrecarregada. Tente novamente em alguns minutos para receber uma análise completa e personalizada.`; }
       const entry = { id: uuidv4(), userId: u.id, description, interpretation, createdAt: new Date() };
       await db.collection('dreams').insertOne(entry);
       return json({ id: entry.id, interpretation });
@@ -390,8 +394,9 @@ async function handle(request, { params }) {
       const p = (k) => mainReport?.chart?.planets?.find(pl=>pl.key===k)?.sign;
       const sys = 'Você é astrólogo brasileiro. Responda APENAS em JSON válido, sem markdown.';
       const prompt = `Para alguém com Sol ${p('sun')}, Lua ${p('moon')}, Ascendente ${mainReport?.chart?.ascendant?.sign}, no mês ${ym}, sugira cores favoráveis. Responda JSON:\n{"principal":{"nome":"","hex":"#","motivo":""},"secundaria":{"nome":"","hex":"#","motivo":""},"trabalho":{"nome":"","hex":"#","motivo":""},"relacionamentos":{"nome":"","hex":"#","motivo":""},"bem_estar":{"nome":"","hex":"#","motivo":""}}`;
-      const raw = await callLLM({ systemPrompt: sys, userPrompt: prompt, max_tokens: 700, temperature: 0.7 });
-      let data; try { data = JSON.parse(raw.replace(/```json|```/g,'').trim()); } catch { data = { principal:{nome:'Dourado',hex:'#d4af37',motivo:'Energia solar.'}, secundaria:{nome:'Azul',hex:'#3b82f6',motivo:'Calma.'}, trabalho:{nome:'Verde',hex:'#16a34a',motivo:'Crescimento.'}, relacionamentos:{nome:'Rosa',hex:'#ec4899',motivo:'Afeto.'}, bem_estar:{nome:'Lilás',hex:'#a78bfa',motivo:'Equilíbrio.'} }; }
+      let raw;
+      try { raw = await callLLM({ systemPrompt: sys, userPrompt: prompt, max_tokens: 700, temperature: 0.7 }); } catch { raw = ''; }
+      let data; try { data = JSON.parse(raw.replace(/```json|```/g,'').trim()); } catch { data = { principal:{nome:'Dourado',hex:'#d4af37',motivo:'Energia solar e vitalidade.'}, secundaria:{nome:'Azul Profundo',hex:'#1e3a8a',motivo:'Calma e introspecção.'}, trabalho:{nome:'Verde Esmeralda',hex:'#16a34a',motivo:'Crescimento e prosperidade.'}, relacionamentos:{nome:'Rosa Suave',hex:'#ec4899',motivo:'Afeto e harmonia.'}, bem_estar:{nome:'Lilás',hex:'#a78bfa',motivo:'Equilíbrio espiritual.'} }; }
       await db.collection('color_cache').insertOne({ userId: u.id, month: ym, data, createdAt: new Date() });
       return json(data);
     }
@@ -408,8 +413,9 @@ async function handle(request, { params }) {
       const p = (k) => mainReport?.chart?.planets?.find(pl=>pl.key===k)?.sign;
       const sys = 'Você é astrólogo e especialista em simbolismo. Responda APENAS em JSON válido.';
       const prompt = `Para alguém com Sol ${p('sun')}, Lua ${p('moon')}, Ascendente ${mainReport?.chart?.ascendant?.sign}, sugira amuletos e símbolos favoráveis. JSON:\n{"pedras":[{"nome":"","simbolismo":""}],"cristais":[{"nome":"","simbolismo":""}],"simbolos":[{"nome":"","simbolismo":""}],"objetos":[{"nome":"","simbolismo":""}],"joias":[{"nome":"","simbolismo":""}]}\nMínimo 2 itens em cada categoria.`;
-      const raw = await callLLM({ systemPrompt: sys, userPrompt: prompt, max_tokens: 900, temperature: 0.7 });
-      let data; try { data = JSON.parse(raw.replace(/```json|```/g,'').trim()); } catch { data = { pedras:[], cristais:[], simbolos:[], objetos:[], joias:[] }; }
+      let raw;
+      try { raw = await callLLM({ systemPrompt: sys, userPrompt: prompt, max_tokens: 700, temperature: 0.7 }); } catch { raw = ''; }
+      let data; try { data = JSON.parse(raw.replace(/```json|```/g,'').trim()); } catch { data = { pedras:[{nome:'Ágata',simbolismo:'Proteção e estabilidade.'},{nome:'Ônix',simbolismo:'Foco e força.'}], cristais:[{nome:'Quartzo Rosa',simbolismo:'Amor próprio.'},{nome:'Ametista',simbolismo:'Intuição.'}], simbolos:[{nome:'Mandala',simbolismo:'Centro e equilíbrio.'},{nome:'Lua Crescente',simbolismo:'Renovação.'}], objetos:[{nome:'Vela dourada',simbolismo:'Iluminação interior.'},{nome:'Incensário',simbolismo:'Limpeza energética.'}], joias:[{nome:'Anel de prata',simbolismo:'Conexão lunar.'},{nome:'Colar com pingente solar',simbolismo:'Confiança.'}] }; }
       await db.collection('amulets_cache').insertOne({ userId: u.id, data, createdAt: new Date() });
       return json(data);
     }
@@ -430,8 +436,9 @@ async function handle(request, { params }) {
       }
       const sys = 'Você é astrólogo brasileiro. Responda APENAS em JSON válido.';
       const prompt = `Mensagem para a semana ${week}. Contexto: ${context}\nJSON:\n{"tema":"tema principal em 3-5 palavras","reflexao":"reflexão da semana 3-4 frases","conselhos":["3 conselhos práticos curtos"],"atencao":["2 áreas de atenção"]}`;
-      const raw = await callLLM({ systemPrompt: sys, userPrompt: prompt, max_tokens: 700, temperature: 0.75 });
-      let data; try { data = JSON.parse(raw.replace(/```json|```/g,'').trim()); } catch { data = { tema:'Renovação', reflexao:'Semana de novas energias.', conselhos:[], atencao:[] }; }
+      let raw;
+      try { raw = await callLLM({ systemPrompt: sys, userPrompt: prompt, max_tokens: 700, temperature: 0.75 }); } catch { raw = ''; }
+      let data; try { data = JSON.parse(raw.replace(/```json|```/g,'').trim()); } catch { data = { tema:'Renovação', reflexao:'Esta semana convida você a olhar para dentro e identificar o que precisa ser cultivado e o que precisa ser deixado para trás.', conselhos:['Reserve tempo para o silêncio','Conecte-se com quem te eleva','Pratique pequenos atos de gentileza'], atencao:['Cuidado com decisões impulsivas','Evite cobranças excessivas'] }; }
       await db.collection('weekly_msg').insertOne({ userId: u.id, week, data, createdAt: new Date() });
       return json(data);
     }
@@ -447,8 +454,9 @@ async function handle(request, { params }) {
       const card = cards[0];
       const sys = 'Você é taróloga acolhedora. Responda APENAS em JSON válido.';
       const prompt = `Carta da semana: ${card.name}${card.reversed?' (invertida)':''}. Significado base: ${card.reversed?card.reversed:card.upright}.\nJSON:\n{"card":{"name":"${card.name}","reversed":${!!card.reversed},"image":""},"interpretacao":"3-4 frases ricas","conselhos":["3 conselhos"],"reflexoes":["2 reflexões"]}`;
-      const raw = await callLLM({ systemPrompt: sys, userPrompt: prompt, max_tokens: 700, temperature: 0.8 });
-      let data; try { data = JSON.parse(raw.replace(/```json|```/g,'').trim()); } catch { data = { card:{name:card.name,reversed:card.reversed}, interpretacao:card.upright, conselhos:[], reflexoes:[] }; }
+      let raw;
+      try { raw = await callLLM({ systemPrompt: sys, userPrompt: prompt, max_tokens: 700, temperature: 0.8 }); } catch { raw = ''; }
+      let data; try { data = JSON.parse(raw.replace(/```json|```/g,'').trim()); } catch { data = { card:{name:card.name,reversed:card.reversed}, interpretacao: card.reversed ? card.reversed : card.upright, conselhos:['Confie no processo','Mantenha-se atento aos sinais','Cuide de si com gentileza'], reflexoes:['O que você está pronto para acolher esta semana?','Onde está pedindo coragem?'] }; }
       await db.collection('weekly_tarot').insertOne({ userId: u.id, week, data, createdAt: new Date() });
       return json(data);
     }
